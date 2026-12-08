@@ -202,8 +202,8 @@ func TestAWGPaddingsRejectOversizedPackets(t *testing.T) {
 		key string
 		max int
 	}{
-		{"s1", MaxMessageSize - MessageInitiationSize},
-		{"s2", MaxMessageSize - MessageResponseSize},
+		{"s1", MaxMessageSize - MessageHybridInitiationSize},
+		{"s2", MaxMessageSize - MessageHybridResponseSize},
 		{"s3", MaxMessageSize - MessageCookieReplySize},
 		{"s4", MaxMessageSize - MessageEncapsulatingTransportSize - MessageTransportSize},
 	}
@@ -309,7 +309,7 @@ func TestAWG31UnknownProtectedPacketDoesNotPanic(t *testing.T) {
 	device.queue.decryption.wg.Add(1)
 	device.queue.handshake.wg.Add(1)
 	device.net.stopping.Add(1)
-	device.RoutineReceiveIncoming(1, recv)
+	device.RoutineReceiveIncoming("awg-test", 1, recv)
 	if calls != 2 {
 		t.Fatalf("receive calls = %d, want 2", calls)
 	}
@@ -317,7 +317,7 @@ func TestAWG31UnknownProtectedPacketDoesNotPanic(t *testing.T) {
 
 func TestAWG31DevicePing(t *testing.T) {
 	goroutineLeakCheck(t)
-	pair := genTestPair(t, false,
+	pair := genAWGTestPair(t, false, false,
 		"s1", "24",
 		"s2", "28",
 		"s3", "32",
@@ -354,7 +354,7 @@ func TestAWG31DevicePing(t *testing.T) {
 func TestAWG31UDPWindowTracksWireSize(t *testing.T) {
 	goroutineLeakCheck(t)
 	const transportPadding = 600
-	pair := genTestPair(t, false, "s4", fmt.Sprint(transportPadding))
+	pair := genAWGTestPair(t, false, false, "s4", fmt.Sprint(transportPadding))
 	pair.Send(t, Ping, nil)
 
 	var receiver *Peer
@@ -373,7 +373,7 @@ func TestAWG31UDPWindowTracksWireSize(t *testing.T) {
 
 func TestAWGPaddedKeepaliveIsNotData(t *testing.T) {
 	goroutineLeakCheck(t)
-	pair := genTestPair(t, false,
+	pair := genAWGTestPair(t, false, false,
 		"s4", "25",
 		"content_padding_addition", "5-31",
 	)

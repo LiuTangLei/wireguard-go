@@ -87,9 +87,9 @@ var trackedLocks = []TrackedLock{
 	{ID: "Peer.endpoint", OwnerType: "Peer", FieldPath: "endpoint", Kind: PlainMutex, DefType: "Peer", DefPath: "endpoint"},
 	{ID: "Peer.cookieGenerator", OwnerType: "Peer", FieldPath: "cookieGenerator", Kind: ReadWriteMutex, DefType: "CookieGenerator", DefPath: ""},
 	{ID: "Peer.sessionState", OwnerType: "Peer", FieldPath: "sessionState", Kind: PlainMutex, DefType: "Peer", DefPath: "sessionState"},
+	{ID: "Peer.queue.nonceMu", OwnerType: "Peer", FieldPath: "queue.nonceMu", Kind: PlainMutex, DefType: "Peer", DefPath: "queue.nonceMu"},
 	{ID: "Timer.modifyingLock", OwnerType: "Timer", FieldPath: "modifyingLock", Kind: ReadWriteMutex, DefType: "Timer", DefPath: "modifyingLock"},
 	{ID: "Timer.runningLock", OwnerType: "Timer", FieldPath: "runningLock", Kind: PlainMutex, DefType: "Timer", DefPath: "runningLock"},
-	{ID: "WaitPool.lock", OwnerType: "WaitPool", FieldPath: "lock", Kind: PlainMutex, DefType: "WaitPool", DefPath: "lock"},
 }
 
 // instanceLocalLocks is the set of LockIDs marked InstanceLocal in
@@ -116,6 +116,7 @@ var alternateResolutions = map[string]LockID{
 	"Keypairs.":        "Peer.keypairs",        // keypairs.Lock() inside *Keypairs methods
 	"CookieChecker.":   "Device.cookieChecker", // st.Lock() inside *CookieChecker methods
 	"CookieGenerator.": "Peer.cookieGenerator", // st.Lock() inside *CookieGenerator methods
+	"AllowedIPs.mu":    "Device.allowedips.mu", // table.mu.Lock() inside *AllowedIPs methods
 }
 
 // buildRegistry creates a lookup map from (ownerType.fieldPath) → LockID.

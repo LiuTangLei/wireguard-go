@@ -22,6 +22,7 @@ import (
 
 type QueueHandshakeElement struct {
 	msgType    uint32
+	isRetry    bool
 	packet     []byte
 	packetMeta conn.ReceivedPacket
 	buffer     *packetBuf
@@ -73,13 +74,11 @@ func (peer *Peer) keepKeyFreshReceiving() {
 	}
 }
 
-/* Receives incoming datagrams for the device
- *
- * Every time the bind is updated a new routine is started for
- * IPv4 and IPv6 (separately)
- */
-func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.ReceiveFunc) {
-	recvName := recv.PrettyName()
+// RoutineReceiveIncoming receives incoming datagrams from one of the bind's
+// receive queues. A new routine is started for each queue every time the bind
+// is updated.
+// recvName identifies the queue in logs; see [conn.NamesOf].
+func (device *Device) RoutineReceiveIncoming(recvName string, maxBatchSize int, recv conn.ReceiveFunc) {
 	defer func() {
 		device.log.Verbosef("Routine: receive incoming %s - stopped", recvName)
 		device.queue.decryption.wg.Done()
@@ -100,7 +99,6 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 		bufDirty    bool
 		err         error
 		count       int
-		deathSpiral int
 		elemsByPeer = make(map[*Peer]*QueueInboundElementsContainer, maxBatchSize)
 		typeHashBuf [4]byte
 	)
@@ -121,17 +119,8 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 				return
 			}
 			device.log.Verbosef("Failed to receive %s packet: %v", recvName, err)
-			if neterr, ok := err.(net.Error); ok && !neterr.Temporary() {
-				return
-			}
-			if deathSpiral < 10 {
-				deathSpiral++
-				time.Sleep(time.Second / 3)
-				continue
-			}
-			return
+			continue // Pacing is the Bind's responsibility; see [conn.ReceiveFunc].
 		}
-		deathSpiral = 0
 
 		// handle each packet in the batch
 		for _, meta := range packets[:count] {
@@ -223,19 +212,31 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 			// otherwise it is a fixed size & handshake related packet
 
 			case MessageInitiationType:
-				if len(packet) != MessageInitiationSize {
+				if len(packet) != MessageInitiationSize && len(packet) != MessageHybridInitiationSize {
 					continue
 				}
 				if cip != nil {
-					cip.XORKeyStream(packet[4:MessageInitiationSize], packet[4:MessageInitiationSize])
+					cip.XORKeyStream(packet[4:], packet[4:])
+				}
+				if awg.randomTrailers {
+					packet = device.trimHandshakeTrailer(packet, MessageInitiationSize, MessageHybridInitiationSize)
+					if packet == nil {
+						continue
+					}
 				}
 
 			case MessageResponseType:
-				if len(packet) != MessageResponseSize {
+				if len(packet) != MessageResponseSize && len(packet) != MessageHybridResponseSize {
 					continue
 				}
 				if cip != nil {
-					cip.XORKeyStream(packet[4:MessageResponseSize], packet[4:MessageResponseSize])
+					cip.XORKeyStream(packet[4:], packet[4:])
+				}
+				if awg.randomTrailers {
+					packet = device.trimHandshakeTrailer(packet, MessageResponseSize, MessageHybridResponseSize)
+					if packet == nil {
+						continue
+					}
 				}
 
 			case MessageCookieReplyType:
@@ -255,6 +256,7 @@ func (device *Device) RoutineReceiveIncoming(maxBatchSize int, recv conn.Receive
 			select {
 			case device.queue.handshake.c <- QueueHandshakeElement{
 				msgType:    msgType,
+				isRetry:    awg.handshakeIsRetry(binary.LittleEndian.Uint32(packet[:4])),
 				buffer:     buf,
 				packet:     packet,
 				packetMeta: meta,
@@ -395,6 +397,7 @@ func (device *Device) RoutineHandshake(id int) {
 				goto skip
 			}
 			msg.Type = elem.msgType
+			msg.IsRetry = elem.isRetry
 
 			// consume initiation
 
@@ -409,10 +412,19 @@ func (device *Device) RoutineHandshake(id int) {
 			peer.timersAnyAuthenticatedPacketTraversal()
 			peer.timersAnyAuthenticatedPacketReceived()
 
-			device.log.Verbosef("%v - Received handshake initiation", peer)
+			handshakeType := ""
+			if msg.HasKEM {
+				if msg.IsRetry {
+					handshakeType = " (hybrid, retry)"
+				} else {
+					handshakeType = " (hybrid)"
+				}
+			}
+			device.log.Verbosef("%v - Received handshake initiation%s", peer, handshakeType)
+
 			peer.rxBytes.Add(uint64(len(elem.packet)))
 
-			peer.SendHandshakeResponse()
+			peer.SendHandshakeResponse(msg.IsRetry)
 
 		case MessageResponseType:
 
@@ -425,6 +437,7 @@ func (device *Device) RoutineHandshake(id int) {
 				goto skip
 			}
 			msg.Type = elem.msgType
+			msg.IsRetry = elem.isRetry
 
 			// consume response
 
@@ -437,7 +450,16 @@ func (device *Device) RoutineHandshake(id int) {
 				goto skip
 			}
 
-			device.log.Verbosef("%v - Received handshake response", peer)
+			handshakeType := ""
+			if msg.HasKEM {
+				if msg.IsRetry {
+					handshakeType = " (hybrid, retry)"
+				} else {
+					handshakeType = " (hybrid)"
+				}
+			}
+			device.log.Verbosef("%v - Received handshake response%s", peer, handshakeType)
+
 			peer.rxBytes.Add(uint64(len(elem.packet)))
 
 			// update timers
@@ -454,8 +476,12 @@ func (device *Device) RoutineHandshake(id int) {
 				goto skip
 			}
 
-			device.config.metrics.HandshakeInitiatorCompleted.Add(1)
-			peer.timersSessionDerived()
+			if msg.HasKEM {
+				device.config.metrics.HandshakeHybridInitiatorCompleted.Add(1)
+			} else {
+				device.config.metrics.HandshakeInitiatorCompleted.Add(1)
+			}
+			peer.timersSessionDerived(msg.HasKEM)
 			peer.timersHandshakeComplete()
 			peer.SendPriorityMessage()
 			peer.SendKeepalive()
@@ -522,10 +548,14 @@ func (peer *Peer) processInboundContainer(elemsContainer *QueueInboundElementsCo
 
 		validTailPacket = i
 		if peer.ReceivedWithKeypair(elem.keypair) {
-			peer.device.config.metrics.HandshakeResponderCompleted.Add(1)
+			if elem.keypair.isHybrid {
+				peer.device.config.metrics.HandshakeHybridResponderCompleted.Add(1)
+			} else {
+				peer.device.config.metrics.HandshakeResponderCompleted.Add(1)
+			}
 			peer.timersHandshakeComplete()
 			peer.SendPriorityMessage()
-			peer.SendStagedPackets()
+			peer.SendStagedPackets(0)
 		}
 		if ep, ok := elem.packetMeta.Endpoint.(conn.PeerAwareEndpoint); ok {
 			ep.FromPeer(peer.handshake.remoteStatic)
@@ -562,7 +592,7 @@ func (peer *Peer) processInboundContainer(elemsContainer *QueueInboundElementsCo
 				continue
 			}
 			field := elem.packet[IPv6offsetPayloadLength : IPv6offsetPayloadLength+2]
-			length := binary.BigEndian.Uint16(field)
+			length := uint32(binary.BigEndian.Uint16(field))
 			length += ipv6.HeaderLen
 			if int(length) > len(elem.packet) {
 				continue
@@ -626,28 +656,29 @@ func determinePacketTypeAndPadding(packet []byte, expectedType uint32, typeHash 
 	var headerBytes [4]byte
 	size := len(packet)
 
-	if expectedType == MessageUnknownType || expectedType == MessageInitiationType {
-		padding := awg.paddings.init
-		header := awg.headers.init
-		expectedSize := int(padding) + MessageInitiationSize
-
-		if size == expectedSize || awg.randomTrailers && size > expectedSize {
-			applyHash(headerBytes[:], packet[padding:padding+4], typeHash)
-			if header.Contains(binary.LittleEndian.Uint32(headerBytes[:])) {
-				return MessageInitiationSize, MessageInitiationType, padding
-			}
+	for _, handshake := range [...]struct {
+		typ             uint32
+		padding         uint32
+		header          UintRange
+		classic, hybrid int
+	}{
+		{MessageInitiationType, awg.paddings.init, awg.headers.init, MessageInitiationSize, MessageHybridInitiationSize},
+		{MessageResponseType, awg.paddings.response, awg.headers.response, MessageResponseSize, MessageHybridResponseSize},
+	} {
+		if expectedType != MessageUnknownType && expectedType != handshake.typ {
+			continue
 		}
-	}
-
-	if expectedType == MessageUnknownType || expectedType == MessageResponseType {
-		padding := awg.paddings.response
-		header := awg.headers.response
-		expectedSize := int(padding) + MessageResponseSize
-
-		if size == expectedSize || awg.randomTrailers && size > expectedSize {
-			applyHash(headerBytes[:], packet[padding:padding+4], typeHash)
-			if header.Contains(binary.LittleEndian.Uint32(headerBytes[:])) {
-				return MessageResponseSize, MessageResponseType, padding
+		payloadSize := size - int(handshake.padding)
+		messageSize := 0
+		if payloadSize == handshake.hybrid || awg.randomTrailers && payloadSize > handshake.hybrid {
+			messageSize = handshake.hybrid
+		} else if payloadSize == handshake.classic || awg.randomTrailers && payloadSize > handshake.classic {
+			messageSize = handshake.classic
+		}
+		if messageSize != 0 {
+			applyHash(headerBytes[:], packet[handshake.padding:handshake.padding+4], typeHash)
+			if awg.matchesHandshakeHeader(handshake.header, binary.LittleEndian.Uint32(headerBytes[:])) {
+				return messageSize, handshake.typ, handshake.padding
 			}
 		}
 	}

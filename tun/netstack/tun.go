@@ -171,12 +171,11 @@ func (t *netTun) Close() error {
 	t.stack.RemoveNIC(1)
 	t.stack.Close()
 	t.ep.RemoveNotify(t.notifyHandle)
+	t.ep.Close()
 
 	if t.events != nil {
 		close(t.events)
 	}
-
-	t.ep.Close()
 
 	if t.incomingPacket != nil {
 		close(t.incomingPacket)

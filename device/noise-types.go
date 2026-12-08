@@ -6,6 +6,7 @@
 package device
 
 import (
+	"crypto/mlkem"
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
@@ -16,11 +17,13 @@ import (
 )
 
 const (
-	NoisePublicKeySize    = 32
-	NoisePrivateKeySize   = 32
-	NoisePresharedKeySize = 32
-	HeaderCipherKeySize   = 32
-	HeaderCipherNonceSize = 12
+	HeaderCipherKeySize          = 32
+	HeaderCipherNonceSize        = 12
+	NoisePublicKeySize           = 32
+	NoisePrivateKeySize          = 32
+	NoisePresharedKeySize        = 32
+	NoiseKEMEncapsulationKeySize = mlkem.EncapsulationKeySize768
+	NoiseKEMCiphertextSize       = mlkem.CiphertextSize768
 )
 
 type (

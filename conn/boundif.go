@@ -5,17 +5,16 @@
 
 package conn
 
-import "net"
-
 var _ PeekLookAtSocketFd = (*StdNetBind)(nil)
 
 func (s *StdNetBind) PeekLookAtSocketFd4() (fd int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ipv4 == nil {
-		return -1, net.ErrClosed
+	conn, err := firstConn(s.v4)
+	if err != nil {
+		return -1, err
 	}
-	sysconn, err := s.ipv4.SyscallConn()
+	sysconn, err := conn.SyscallConn()
 	if err != nil {
 		return -1, err
 	}
@@ -31,10 +30,11 @@ func (s *StdNetBind) PeekLookAtSocketFd4() (fd int, err error) {
 func (s *StdNetBind) PeekLookAtSocketFd6() (fd int, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ipv6 == nil {
-		return -1, net.ErrClosed
+	conn, err := firstConn(s.v6)
+	if err != nil {
+		return -1, err
 	}
-	sysconn, err := s.ipv6.SyscallConn()
+	sysconn, err := conn.SyscallConn()
 	if err != nil {
 		return -1, err
 	}

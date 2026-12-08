@@ -183,15 +183,41 @@ Value is a sequence of tags specified below:
 > [!IMPORTANT]
 > If the final size of any packet exceeds system MTU, it would be fractured into fragments, which looks suspicious
 
-### Tailscale 1.104.1 compatibility
+### Tailscale 1.106.4 integration
 
-Version v0.0.34 incorporates Tailscale wireguard-go
-`v0.0.0-20260928213032-417aef361226`: shared receive slabs, TUN queues,
-small outbound buffers, lazy-peer pre-shared keys, and handshake/replay metrics.
-The module path remains `github.com/LiuTangLei/wireguard-go`.
-AWG 3.1 prefixes/trailers and opt-in bounded ready TUN reads are preserved.
-AWG expansion uses separate pools so it cannot exhaust the bounded input pool
-while retaining an input slab.
+Version v0.0.36 incorporates Tailscale wireguard-go commit
+`5d2f71d368893e2a40c8e58ebedce5ebc42d0d00`. The module path remains
+`github.com/LiuTangLei/wireguard-go`.
 
-This release adopts the upstream slab-based `Read` and `ReceiveFunc` APIs;
-consumers of the old vector APIs must update their adapters.
+The update adds upstream hybrid ML-KEM-768 handshakes, multi-socket binds,
+multi-queue TUN support, and the upstream `sync.Pool` allocation model with
+the staged-packet limit. Shared receive slabs and the offset-based send API
+were already included in v0.0.34. Consumers must use the current queue
+options instead of the removed preallocated-pool and legacy queue constants.
+
+Hybrid handshakes use `NewPeerConfig.Hybrid` and report their negotiated state
+through `PeerSessionInfo`. Both peers must agree on the handshake mode using
+the upstream control-plane capability negotiation. Classical WG and AWG
+remain supported. AWG 3.1 headers, padding, header protection, random trailers,
+and opt-in bounded ready TUN reads are preserved for both handshake modes.
+Cookie challenges and trailer validation account for the larger hybrid
+messages.
+
+Consumers that mirror retried large handshakes over a fallback transport
+should use `Device.PacketIsRetry` for an AWG device. It examines the current
+immutable configuration without locking or modifying the packet. If an AWG
+header range leaves no unambiguous retry bit, it conservatively identifies
+large handshakes on their first attempt as well. A simultaneous configuration
+change can cause the hint to miss an old-configuration packet. The package
+function `PacketIsRetry` retains its upstream behavior for ordinary WG.
+
+The release also ports the AmneziaWG v3.1.20261116 fixes for negative CPS
+lengths, inverted junk-size bounds, and timer-duration synchronization while
+retaining atomic AWG configuration snapshots. Invalid configurations leave
+the previous AWG snapshot in place.
+
+Core packages support CGO-free ARMv7 builds. As in v0.0.35, the optional
+Outline adapter's `golang.getoutline.org/sdk/x@v0.2.0` DNS helper requires
+CGO on Unix; a blanket `CGO_ENABLED=0 go build ./...` includes that adapter
+and does not build. The CI cross-build matrix validates the core packages,
+and native tests include the adapter with CGO enabled.

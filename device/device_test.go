@@ -18,6 +18,7 @@ import (
 	"os/signal"
 	"runtime"
 	"runtime/pprof"
+	"strconv"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -55,7 +56,7 @@ func uapiCfg(cfg ...string) string {
 
 // genConfigs generates a pair of configs that connect to each other.
 // The configs use distinct, probably-usable ports.
-func genConfigs(tb testing.TB, cfg ...string) (cfgs, endpointCfgs [2]string) {
+func genConfigs(tb testing.TB, hybrid bool, cfg ...string) (cfgs, endpointCfgs [2]string) {
 	var key1, key2 NoisePrivateKey
 	_, err := rand.Read(key1[:])
 	if err != nil {
@@ -76,9 +77,9 @@ func genConfigs(tb testing.TB, cfg ...string) (cfgs, endpointCfgs [2]string) {
 		"protocol_version", "1",
 		"replace_allowed_ips", "true",
 		"allowed_ip", "1.0.0.2/32",
+		"hybrid", strconv.FormatBool(hybrid),
 	}...)
 	cfgs[0] = uapiCfg(args0...)
-
 	endpointCfgs[0] = uapiCfg(
 		"public_key", hex.EncodeToString(pub2[:]),
 		"endpoint", "127.0.0.1:%d",
@@ -93,8 +94,8 @@ func genConfigs(tb testing.TB, cfg ...string) (cfgs, endpointCfgs [2]string) {
 		"protocol_version", "1",
 		"replace_allowed_ips", "true",
 		"allowed_ip", "1.0.0.1/32",
+		"hybrid", strconv.FormatBool(hybrid),
 	}...)
-
 	cfgs[1] = uapiCfg(args1...)
 	endpointCfgs[1] = uapiCfg(
 		"public_key", hex.EncodeToString(pub1[:]),
@@ -166,14 +167,19 @@ func (pair *testPair) Send(
 }
 
 // genTestPair creates a testPair.
-func genTestPair(tb testing.TB, realSocket bool, extraCfg ...string) testPair {
-	return genTestPairConfig(tb, realSocket, 1, extraCfg, nil)
+func genAWGTestPair(tb testing.TB, realSocket bool, hybrid bool, extraCfg ...string) testPair {
+	return genTestPairConfig(tb, realSocket, hybrid, 1, extraCfg, nil)
 }
-func genTestPairQueues(tb testing.TB, realSocket bool, queues int, opts ...Option) testPair {
-	return genTestPairConfig(tb, realSocket, queues, nil, opts)
+func genTestPair(tb testing.TB, realSocket bool, hybrid bool, opts ...Option) (pair testPair) {
+	return genTestPairQueues(tb, realSocket, hybrid, 1, opts...)
 }
-func genTestPairConfig(tb testing.TB, realSocket bool, queues int, extraCfg []string, opts []Option) (pair testPair) {
-	cfg, endpointCfg := genConfigs(tb, extraCfg...)
+
+func genTestPairQueues(tb testing.TB, realSocket bool, hybrid bool, queues int, opts ...Option) (pair testPair) {
+	return genTestPairConfig(tb, realSocket, hybrid, queues, nil, opts)
+}
+
+func genTestPairConfig(tb testing.TB, realSocket bool, hybrid bool, queues int, extraCfg []string, opts []Option) (pair testPair) {
+	cfg, endpointCfg := genConfigs(tb, hybrid, extraCfg...)
 	var binds [2]conn.Bind
 	if realSocket {
 		binds[0], binds[1] = conn.NewDefaultBind(), conn.NewDefaultBind()
@@ -232,7 +238,7 @@ func TestPriorityMessageOnEstablishment(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			goroutineLeakCheck(t)
-			pair := genTestPair(t, true)
+			pair := genTestPair(t, true, false)
 			prioritySender, priorityReceiver := pair[0], pair[1]
 			if tc.prioritySenderIsHandshakeInitiator {
 				prioritySender, priorityReceiver = pair[1], pair[0]
@@ -309,7 +315,7 @@ func TestTwoDevicePing(t *testing.T) { forEachQueueCount(t, testTwoDevicePing) }
 
 func testTwoDevicePing(t *testing.T, queues int) {
 	goroutineLeakCheck(t)
-	pair := genTestPairQueues(t, true, queues)
+	pair := genTestPairQueues(t, true, false, queues)
 	t.Run("ping 1.0.0.1", func(t *testing.T) {
 		pair.Send(t, Ping, nil)
 	})
@@ -321,7 +327,7 @@ func testTwoDevicePing(t *testing.T, queues int) {
 func TestAWGDevicePing(t *testing.T) {
 	goroutineLeakCheck(t)
 
-	pair := genTestPair(t, true,
+	pair := genAWGTestPair(t, true, false,
 		"jc", "5",
 		"jmin", "500",
 		"jmax", "1000",
@@ -350,7 +356,7 @@ func TestAWGDevicePing(t *testing.T) {
 func TestAWG3DevicePing(t *testing.T) {
 	goroutineLeakCheck(t)
 
-	pair := genTestPair(t, true,
+	pair := genAWGTestPair(t, true, false,
 		"jc", "5",
 		"jmin", "500",
 		"jmax", "1000",
@@ -392,7 +398,7 @@ func TestAWGHandshakeDevicePing(t *testing.T) {
 	}()
 
 	goroutineLeakCheck(t)
-	pair := genTestPair(t, true,
+	pair := genAWGTestPair(t, true, false,
 		"i1", "<b 0xf6ab3267fa><b 0xf6ab><t><r 10>",
 		"i2", "<b 0xf6ab3267fa><b 0xf6ab><t><rc 10>",
 		"i3", "<b 0xf6ab3267fa><b 0xf6ab><t><rd 10>",
@@ -429,7 +435,7 @@ func testUpDown(t *testing.T, queues int) {
 	const otrials = 10
 
 	for n := 0; n < otrials; n++ {
-		pair := genTestPairQueues(t, false, queues)
+		pair := genTestPairQueues(t, false, false, queues)
 		for i := range pair {
 			for k := range pair[i].dev.peers.keyMap {
 				pair[i].dev.IpcSet(fmt.Sprintf("public_key=%s\npersistent_keepalive_interval=1\n", hex.EncodeToString(k[:])))
@@ -465,7 +471,7 @@ func testUpDown(t *testing.T, queues int) {
 func TestConcurrencySafety(t *testing.T) { forEachQueueCount(t, testConcurrencySafety) }
 
 func testConcurrencySafety(t *testing.T, queues int) {
-	pair := genTestPairQueues(t, true, queues)
+	pair := genTestPairQueues(t, true, false, queues)
 	done := make(chan struct{})
 
 	const warmupIters = 10
@@ -546,7 +552,7 @@ func testConcurrencySafety(t *testing.T, queues int) {
 }
 
 func BenchmarkLatency(b *testing.B) {
-	pair := genTestPair(b, true)
+	pair := genTestPair(b, true, false)
 
 	// Establish a connection.
 	pair.Send(b, Ping, nil)
@@ -560,7 +566,7 @@ func BenchmarkLatency(b *testing.B) {
 }
 
 func BenchmarkThroughput(b *testing.B) {
-	pair := genTestPair(b, true)
+	pair := genTestPair(b, true, false)
 
 	// Establish a connection.
 	pair.Send(b, Ping, nil)
@@ -604,7 +610,7 @@ func BenchmarkThroughput(b *testing.B) {
 }
 
 func BenchmarkUAPIGet(b *testing.B) {
-	pair := genTestPair(b, true)
+	pair := genTestPair(b, true, false)
 	pair.Send(b, Ping, nil)
 	pair.Send(b, Pong, nil)
 	b.ReportAllocs()
@@ -813,7 +819,7 @@ func TestDeviceConfig(t *testing.T) {
 		c.queueOutboundSize != DefaultQueueOutboundSize ||
 		c.queueInboundSize != DefaultQueueInboundSize ||
 		c.queueHandshakeSize != DefaultQueueHandshakeSize ||
-		c.preallocatedBuffersPerPool != DefaultPreallocatedBuffersPerPool {
+		c.queueStagedGlobalLimit != DefaultQueueStagedGlobalLimit {
 		t.Fatalf("default device config: %+v", c)
 	}
 
@@ -826,7 +832,9 @@ func TestDeviceOptions(t *testing.T) {
 		WithQueueOutboundSize(2),
 		WithQueueInboundSize(3),
 		WithQueueHandshakeSize(4),
-		WithPreallocatedBuffersPerPool(5),
+		WithPeerQueueOutboundSize(5),
+		WithPeerQueueInboundSize(6),
+		WithQueueStagedGlobalLimit(7),
 	}
 	for _, opt := range opts {
 		opt.apply(&c)
@@ -835,8 +843,34 @@ func TestDeviceOptions(t *testing.T) {
 		c.queueOutboundSize != 2 ||
 		c.queueInboundSize != 3 ||
 		c.queueHandshakeSize != 4 ||
-		c.preallocatedBuffersPerPool != 5 {
+		c.peerQueueOutboundSize != 5 ||
+		c.peerQueueInboundSize != 6 ||
+		c.queueStagedGlobalLimit != 7 {
 		t.Fatalf("configured device config: %+v", c)
+	}
+}
+
+func TestDeviceOptionsResolve(t *testing.T) {
+	c := defaultConfig()
+	opts := []Option{
+		WithPeerQueueOutboundSize(5),
+		WithPeerQueueInboundSize(6),
+		WithQueueStagedSize(1),
+		WithQueueOutboundSize(2),
+		WithQueueInboundSize(3),
+		WithQueueHandshakeSize(4),
+	}
+	for _, opt := range opts {
+		opt.apply(&c)
+	}
+	c.resolve()
+	if c.queueStagedSize != 1 ||
+		c.queueOutboundSize != 2 ||
+		c.queueInboundSize != 3 ||
+		c.queueHandshakeSize != 4 ||
+		c.peerQueueOutboundSize != 5 ||
+		c.peerQueueInboundSize != 6 {
+		t.Fatalf("resolved device config: %+v", c)
 	}
 }
 
@@ -850,49 +884,29 @@ func TestPopulatePoolsPacketBufs(t *testing.T) {
 	tests := []struct {
 		name           string
 		batchSize      int
-		preallocated   uint32
 		wantDistinct   bool
 		wantPacketSize int
 		wantSmallSize  int
 	}{
 		{
-			name:           "single unbounded",
+			name:           "single",
 			batchSize:      1,
-			preallocated:   0,
 			wantDistinct:   wantSingleDistinct,
 			wantPacketSize: singlePacketSlabSize,
 			wantSmallSize:  wantSingleSmallSize,
 		},
 		{
-			name:           "batched unbounded",
+			name:           "batched",
 			batchSize:      2,
-			preallocated:   0,
 			wantDistinct:   true,
 			wantPacketSize: batchingSlabSize,
 			wantSmallSize:  smallPacketBufSize,
-		},
-		{
-			name:           "single bounded",
-			batchSize:      1,
-			preallocated:   1,
-			wantDistinct:   false,
-			wantPacketSize: singlePacketSlabSize,
-			wantSmallSize:  singlePacketSlabSize,
-		},
-		{
-			name:           "batched bounded",
-			batchSize:      2,
-			preallocated:   1,
-			wantDistinct:   false,
-			wantPacketSize: batchingSlabSize,
-			wantSmallSize:  batchingSlabSize,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			device := new(Device)
-			device.config.preallocatedBuffersPerPool = tt.preallocated
 			device.net.bind = &fakeBindSized{size: tt.batchSize}
 			device.tun.device = &fakeTUNDeviceSized{size: tt.batchSize}
 			device.PopulatePools()
@@ -942,7 +956,8 @@ func TestMessageInitiationMetrics(t *testing.T) {
 		synctest.Wait()
 
 		// We intentionally leave the [Device] down, to suppress timer-triggered
-		// handshakes.
+		// handshakes, but start the [Peer] so it creates the handshakes.
+		peer.Start()
 
 		// We intentionally leave [Peer.endpoint] unconfigured, so that
 		// [Peer.SendBuffers] returns an error. We expect network send attempt
@@ -986,7 +1001,7 @@ func TestMessageInitiationMetrics(t *testing.T) {
 func TestHandshakeMetrics(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var initial, retry, response, initiatorCompleted, responderCompleted expvar.Int
-		pair := genTestPairQueues(t, false, 1, WithMetrics(Metrics{
+		pair := genTestPair(t, false, false, WithMetrics(Metrics{
 			MessageInitiationTXAttemptInitial: &initial,
 			MessageInitiationTXAttemptRetry:   &retry,
 			MessageResponseTXAttempt:          &response,
@@ -1015,5 +1030,171 @@ func TestHandshakeMetrics(t *testing.T) {
 				t.Errorf("%s = %d, want %d", tt.name, got, tt.want)
 			}
 		}
+	})
+}
+
+func TestHybridHandshakeMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var initial, retry, response, initiatorCompleted, responderCompleted expvar.Int
+		pair := genTestPair(t, false, true, WithMetrics(Metrics{
+			MessageHybridInitiationTXAttemptInitial: &initial,
+			MessageHybridInitiationTXAttemptRetry:   &retry,
+			MessageHybridResponseTXAttempt:          &response,
+			HandshakeHybridInitiatorCompleted:       &initiatorCompleted,
+			HandshakeHybridResponderCompleted:       &responderCompleted,
+		}))
+
+		pair.Send(t, Ping, nil)
+		// pair.Send returns only after the encrypted packet crosses the tunnel,
+		// so the handshake must have completed. Within the synctest bubble, the
+		// handshake runs without advancing fake time, so no initiation retry
+		// can race with the assertions below.
+		metricAssertions := []struct {
+			name    string
+			counter *expvar.Int
+			want    int64
+		}{
+			{"initial attempts", &initial, 1},
+			{"retry attempts", &retry, 0},
+			{"response attempts", &response, 1},
+			{"initiator completions", &initiatorCompleted, 1},
+			{"responder completions", &responderCompleted, 1},
+		}
+		for _, tt := range metricAssertions {
+			if got := tt.counter.Value(); got != tt.want {
+				t.Errorf("%s = %d, want %d", tt.name, got, tt.want)
+			}
+		}
+	})
+}
+
+func TestPeerSessionInfo(t *testing.T) {
+	expiries := []struct {
+		name   string
+		expire func(pair testPair)
+	}{
+		{"aged", func(testPair) { time.Sleep(RejectAfterTime) }},
+		{"expired", func(pair testPair) {
+			for i := range pair {
+				pair[i].dev.LookupPeer(pair[i^1].dev.staticIdentity.publicKey).ExpireCurrentKeypairs()
+			}
+		}},
+	}
+	for _, hybrid := range []bool{false, true} {
+		for _, expiry := range expiries {
+			t.Run(fmt.Sprintf("hybrid=%v/%s", hybrid, expiry.name), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					var last [2]atomic.Pointer[PeerSessionInfo]
+					pair := genTestPair(t, false, hybrid)
+					for i := range pair {
+						pair[i].dev.SetSessionStateFunc(func(_ NoisePublicKey, si PeerSessionInfo) {
+							last[i].Store(&si)
+						})
+					}
+
+					pair.Send(t, Ping, nil)
+					synctest.Wait()
+					for i := range pair {
+						got := last[i].Load()
+						want := PeerSessionInfo{State: PeerSessionEstablished, Hybrid: hybrid}
+						if got == nil || *got != want {
+							t.Errorf("peer %d: session info = %+v, want %+v", i, got, want)
+						}
+					}
+
+					expiry.expire(pair)
+					synctest.Wait()
+					for i := range pair {
+						got := last[i].Load()
+						want := PeerSessionInfo{State: PeerSessionExpired}
+						if got == nil || *got != want {
+							t.Errorf("peer %d: session info = %+v, want %+v", i, got, want)
+						}
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestWithQueueStagedGlobalLimit(t *testing.T) {
+	tests := []struct {
+		name string
+		opts []Option
+		want int64
+	}{
+		{"default", nil, int64(DefaultQueueStagedGlobalLimit)},
+		{"disabled", []Option{WithQueueStagedGlobalLimit(0)}, 0},
+		{"raised", []Option{WithQueueStagedGlobalLimit(1)}, 2},
+		{"preserved", []Option{WithQueueStagedGlobalLimit(3)}, 3},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			opts := append([]Option{WithQueueStagedSize(2)}, tt.opts...)
+			dev := newSynctestCapableDevice(t, opts...)
+			if got := dev.config.queueStagedGlobalLimit; got != tt.want {
+				t.Fatalf("global limit = %d, want %d", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestStagedGlobalLimitAccounting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dev := newSynctestCapableDevice(t,
+			WithQueueStagedSize(2), WithQueueStagedGlobalLimit(2))
+		if err := dev.Up(); err != nil {
+			t.Fatal(err)
+		}
+		var peers [2]*Peer
+		for i := range peers {
+			sk, err := newPrivateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			peers[i], err = dev.NewPeer(sk.publicKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			peers[i].Start()
+		}
+		stage := func(peer *Peer) {
+			elem := dev.GetOutboundElement()
+			elem.buffer = dev.getSmallPacketBuf()
+			container := dev.GetOutboundElementsContainer()
+			container.elems = append(container.elems, elem)
+			peer.SendStagedPackets(peer.StagePackets(container))
+		}
+		wantStagedLens := func(want0, want1 int) {
+			t.Helper()
+			for i, want := range []int{want0, want1} {
+				if got := len(peers[i].queue.staged); got != want {
+					t.Fatalf("peer %d staged = %d, want %d", i, got, want)
+				}
+			}
+			if got := dev.queue.stagedCount.Load(); got != int64(want0+want1) {
+				t.Fatalf("staged count = %d, want %d", got, want0+want1)
+			}
+		}
+
+		// Neither peer can complete a handshake w/o explicit endpoints, and
+		// we're in a synctest bubble that prevents handshake failure from
+		// flushing, so containers remain staged.
+		stage(peers[0])
+		stage(peers[0])
+		wantStagedLens(2, 0) // At global limit.
+		stage(peers[1])      // The global limit applies across peers, this should be dropped.
+		wantStagedLens(2, 0)
+		stage(peers[0]) // Replacing a full queue's oldest container is net zero.
+		wantStagedLens(2, 0)
+
+		peers[0].FlushStagedPackets(1) // Explicitly flush one container, leaving one outstanding.
+		wantStagedLens(1, 0)
+		stage(peers[1]) // Flushing returns capacity to the device-wide limit.
+		wantStagedLens(1, 1)
+		for _, peer := range peers {
+			peer.FlushStagedPackets(0)
+		}
+		wantStagedLens(0, 0)
 	})
 }

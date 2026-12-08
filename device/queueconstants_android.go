@@ -10,10 +10,10 @@ import "github.com/LiuTangLei/wireguard-go/conn"
 /* Reduce memory consumption for Android */
 
 const (
-	DefaultQueueStagedSize            = conn.IdealBatchSize
-	DefaultQueueOutboundSize          = 1024
-	DefaultQueueInboundSize           = 1024
-	DefaultQueueHandshakeSize         = 1024
-	MaxSegmentSize                    = (1 << 16) - 1 // largest possible UDP datagram
-	DefaultPreallocatedBuffersPerPool = 4096
+	DefaultQueueStagedSize        = conn.IdealBatchSize
+	DefaultQueueOutboundSize      = 1024
+	DefaultQueueInboundSize       = 1024
+	DefaultQueueHandshakeSize     = 1024
+	MaxSegmentSize                = (1 << 16) - 1 // AWG padding can exceed the ordinary mobile MTU.
+	DefaultQueueStagedGlobalLimit = 4096
 )

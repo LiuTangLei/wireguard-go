@@ -26,12 +26,12 @@ func TestStdNetBindPeekSocketFD(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if bind.ipv4 != nil {
+	if len(bind.v4) != 0 {
 		if fd, err := bind.PeekLookAtSocketFd4(); err != nil || fd < 0 {
 			t.Errorf("IPv4 peek while open = (%d, %v)", fd, err)
 		}
 	}
-	if bind.ipv6 != nil {
+	if len(bind.v6) != 0 {
 		if fd, err := bind.PeekLookAtSocketFd6(); err != nil || fd < 0 {
 			t.Errorf("IPv6 peek while open = (%d, %v)", fd, err)
 		}

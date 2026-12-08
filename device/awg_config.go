@@ -78,8 +78,8 @@ func validateAWGPaddings(paddings awgPaddingConfig) error {
 		value uint32
 		max   int
 	}{
-		{"S1", paddings.init, MaxMessageSize - MessageInitiationSize},
-		{"S2", paddings.response, MaxMessageSize - MessageResponseSize},
+		{"S1", paddings.init, MaxMessageSize - MessageHybridInitiationSize},
+		{"S2", paddings.response, MaxMessageSize - MessageHybridResponseSize},
 		{"S3", paddings.cookie, MaxMessageSize - MessageCookieReplySize},
 		{"S4", paddings.transport, MaxMessageSize - MessageEncapsulatingTransportSize - MessageTransportSize},
 	}
