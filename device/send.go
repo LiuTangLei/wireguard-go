@@ -774,18 +774,21 @@ func (device *Device) randomPaddingAddition(packetSize, mtu int) int {
 		return -1
 	}
 
-	add := int(addition.PickOne())
+	add := addition.PickOne()
 	if mtu != 0 {
 		if packetSize > mtu {
 			packetSize %= mtu
 		}
 
-		space := mtu - packetSize
+		space := uint32(mtu - packetSize)
 		if add > space {
 			add = space
 		}
 	}
-	return add
+	// Clamp before converting to int so large uint32 samples cannot become
+	// negative on 32-bit hosts. The encryption worker applies its precise
+	// packet-capacity limit after accounting for transport and AWG headers.
+	return int(min(add, uint32(MaxMessageSize)))
 }
 
 func (device *Device) randomTrailer(packetSize int, awg *awgConfig) int {

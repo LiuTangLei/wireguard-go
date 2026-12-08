@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -144,7 +145,12 @@ func (r UintRange) IsZero() bool {
 
 func (r UintRange) PickOne() uint32 {
 	lo, hi := uint32(r), uint32(r>>32)
-	return lo + fastrandn(hi-lo+1)
+	span := hi - lo + 1
+	if span == 0 {
+		// The inclusive full uint32 range contains 2^32 values.
+		return rand.Uint32()
+	}
+	return lo + fastrandn(span)
 }
 
 func (r UintRange) ToString() string {
