@@ -1,6 +1,17 @@
 package device
 
-import "errors"
+import (
+	"errors"
+	"fmt"
+)
+
+const (
+	// Junk datagrams may exceed the interface MTU. Bound their absolute size
+	// and the complete handshake batch instead of clamping them to that MTU.
+	maxAWGJunkPacketBytes = 1<<16 - 1
+	maxAWGJunkPackets     = 4096
+	maxAWGJunkBytes       = 64 << 20
+)
 
 type awgConfig struct {
 	junk                awgJunkConfig
@@ -58,6 +69,22 @@ func (device *Device) getAWGConfig() *awgConfig {
 func (cfg *awgConfig) clone() *awgConfig {
 	next := *cfg
 	return &next
+}
+
+func validateAWGJunk(junk awgJunkConfig) error {
+	if junk.min > junk.max {
+		return fmt.Errorf("jmin (%d) must not be greater than jmax (%d)", junk.min, junk.max)
+	}
+	if junk.max > maxAWGJunkPacketBytes {
+		return fmt.Errorf("jmax (%d) exceeds the maximum junk packet size of %d", junk.max, maxAWGJunkPacketBytes)
+	}
+	if junk.count > maxAWGJunkPackets {
+		return fmt.Errorf("jc (%d) exceeds the maximum of %d packets per handshake", junk.count, maxAWGJunkPackets)
+	}
+	if uint64(junk.count)*uint64(junk.max) > maxAWGJunkBytes {
+		return fmt.Errorf("jc and jmax request more than %d bytes of junk per handshake", maxAWGJunkBytes)
+	}
+	return nil
 }
 
 func validateAWGHeaders(headers awgHeaderConfig) error {

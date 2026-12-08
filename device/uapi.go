@@ -805,8 +805,8 @@ type ipcSetDevice struct {
 }
 
 func (d *ipcSetDevice) mergeWithDevice(device *Device) error {
-	if d.awg.junk.min > d.awg.junk.max {
-		return fmt.Errorf("jmin (%d) must not be greater than jmax (%d)", d.awg.junk.min, d.awg.junk.max)
+	if err := validateAWGJunk(d.awg.junk); err != nil {
+		return err
 	}
 	if err := validateAWGHeaders(d.awg.headers); err != nil {
 		return err

@@ -221,3 +221,13 @@ Outline adapter's `golang.getoutline.org/sdk/x@v0.2.0` DNS helper requires
 CGO on Unix; a blanket `CGO_ENABLED=0 go build ./...` includes that adapter
 and does not build. The CI cross-build matrix validates the core packages,
 and native tests include the adapter with CGO enabled.
+
+Version v0.0.38 bounds UAPI junk configuration before publishing the active
+AWG snapshot: at most 65,535 bytes per packet, 4,096 packets, and 64 MiB of
+junk payload per handshake. Configurations above the interface MTU remain
+accepted within those limits. This rejects a full-width `jmin=0`,
+`jmax=4294967295` range that otherwise overflowed the handshake sampler and
+panicked, as well as configurations requesting excessive allocations.
+An invalid update leaves the previous AWG snapshot active. Tailscale's
+existing uint16 junk fields and handshake budget already exclude these
+unsafe values; the validation now also protects direct UAPI consumers.
