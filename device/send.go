@@ -229,29 +229,6 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
 	}
 	peer.device.log.Verbosef("%v - Sending handshake initiation%s", peer, handshakeType)
 
-	var sendBuffer [][]byte
-	for _, ipacket := range awg.ipackets {
-		if ipacket == nil {
-			continue
-		}
-		buf := make([]byte, MessageEncapsulatingTransportSize+ipacket.ObfuscatedLen(0))
-		ipacket.Obfuscate(buf[MessageEncapsulatingTransportSize:], nil)
-		sendBuffer = append(sendBuffer, buf)
-	}
-
-	jc := awg.junk.count
-	jmin := awg.junk.min
-	jmax := awg.junk.max
-	if jc > 0 && jmax >= jmin {
-		for range jc {
-			nBig, _ := rand.Int(rand.Reader, big.NewInt(int64(jmax-jmin+1)))
-			n := int(nBig.Int64()) + int(jmin)
-			buf := make([]byte, MessageEncapsulatingTransportSize+n)
-			rand.Read(buf[MessageEncapsulatingTransportSize:])
-			sendBuffer = append(sendBuffer, buf)
-		}
-	}
-
 	sz := MessageInitiationSize
 	if msg.HasKEM {
 		sz = MessageHybridInitiationSize
@@ -265,7 +242,6 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
 	packet := buf[messageStart : messageStart+sz]
 	_ = msg.marshal(packet)
 	peer.cookieGenerator.AddMacs(packet)
-	sendBuffer = append(sendBuffer, buf)
 
 	peer.timersAnyAuthenticatedPacketTraversal()
 	peer.timersAnyAuthenticatedPacketSent()
@@ -293,13 +269,61 @@ func (peer *Peer) SendHandshakeInitiation(isRetry bool) error {
 			peer.device.config.metrics.MessageInitiationTXAttemptInitial.Add(1)
 		}
 	}
-	err = peer.SendBuffers(sendBuffer)
+	err = peer.sendInitiationBatch(awg, buf)
 	if err != nil {
 		peer.device.log.Errorf("%v - Failed to send handshake initiation: %v", peer, err)
 	}
 	peer.timersHandshakeInitiated()
 
 	return err
+}
+
+// sendInitiationBatch emits the optional prefixes before the initiation. Limit
+// live buffers to one bind batch even when the configured junk budget is large.
+func (peer *Peer) sendInitiationBatch(awg *awgConfig, initiation []byte) error {
+	if awg.junk.count == 0 && awg.ipackets == [5]*obfChain{} {
+		return peer.SendBuffers([][]byte{initiation})
+	}
+	limit := min(peer.device.net.bind.BatchSize(), len(awg.ipackets)+int(awg.junk.count)+1)
+	batch := make([][]byte, 0, limit)
+	appendPrefix := func(buf []byte) error {
+		batch = append(batch, buf)
+		if len(batch) < limit {
+			return nil
+		}
+		err := peer.SendBuffers(batch)
+		clear(batch)
+		batch = batch[:0]
+		return err
+	}
+	for _, ipacket := range awg.ipackets {
+		if ipacket == nil {
+			continue
+		}
+		buf := make([]byte, MessageEncapsulatingTransportSize+ipacket.ObfuscatedLen(0))
+		ipacket.Obfuscate(buf[MessageEncapsulatingTransportSize:], nil)
+		if err := appendPrefix(buf); err != nil {
+			return err
+		}
+	}
+	junk := awg.junk
+	span := big.NewInt(int64(junk.max) - int64(junk.min) + 1)
+	for range junk.count {
+		n := int(junk.min)
+		if junk.min != junk.max {
+			delta, err := rand.Int(rand.Reader, span)
+			if err != nil {
+				return err
+			}
+			n += int(delta.Int64())
+		}
+		buf := make([]byte, MessageEncapsulatingTransportSize+n)
+		rand.Read(buf[MessageEncapsulatingTransportSize:])
+		if err := appendPrefix(buf); err != nil {
+			return err
+		}
+	}
+	return peer.SendBuffers(append(batch, initiation))
 }
 
 func (peer *Peer) SendHandshakeResponse(isRetry bool) error {
