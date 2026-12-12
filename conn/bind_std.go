@@ -332,40 +332,42 @@ func (s *stdNetSocket) receiveIP(
 	slab []byte,
 	packets []ReceivedPacket,
 ) (n int, err error) {
-	msgs := s.messagePool.getMessages()
-	usedMsgs := 1
-	if runtime.GOOS == "linux" {
-		// set a floor of 1 in case len(slab) < maxDatagramSize
-		usedMsgs = max(1, len(slab)/maxDatagramSize)
-		// we can't read more datagrams than what we can describe in packets
-		usedMsgs = min(len(packets), usedMsgs)
+	if runtime.GOOS != "linux" {
+		// One datagram per read. Keep the address in its netip representation
+		// and avoid borrowing a full batch of descriptors for one packet.
+		oob := make([]byte, controlSize)
+		size, nn, _, addr, err := s.conn.ReadMsgUDPAddrPort(slab, oob)
+		if err != nil {
+			return 0, err
+		}
+		if len(packets) == 0 {
+			return 0, fmt.Errorf("%w: filling received packet metadata resulted in overflow", io.ErrShortBuffer)
+		}
+		ep := &StdNetEndpoint{AddrPort: netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())}
+		getSrcFromControl(oob[:nn], ep)
+		packets[0] = ReceivedPacket{Size: size, Endpoint: ep}
+		return 1, nil
 	}
+
+	msgs := s.messagePool.getMessages()
+	// set a floor of 1 in case len(slab) < maxDatagramSize
+	usedMsgs := max(1, len(slab)/maxDatagramSize)
+	// we can't read more datagrams than what we can describe in packets
+	usedMsgs = min(len(packets), usedMsgs)
 	defer s.messagePool.putMessages(msgs, usedMsgs)
-	var numMsgs int
-	if runtime.GOOS == "linux" {
-		rem := slab
-		for i := range usedMsgs {
-			end := maxDatagramSize
-			if len(rem) < maxDatagramSize {
-				end = len(rem)
-			}
-			(*msgs)[i].Buffers[0] = rem[:end]
-			(*msgs)[i].OOB = (*msgs)[i].OOB[:cap((*msgs)[i].OOB)]
-			rem = rem[end:]
+	rem := slab
+	for i := range usedMsgs {
+		end := maxDatagramSize
+		if len(rem) < maxDatagramSize {
+			end = len(rem)
 		}
-		numMsgs, err = s.pc.ReadBatch((*msgs)[:usedMsgs], 0)
-		if err != nil {
-			return 0, err
-		}
-	} else {
-		msg := &(*msgs)[0]
-		msg.Buffers[0] = slab
-		msg.OOB = msg.OOB[:cap(msg.OOB)]
-		msg.N, msg.NN, _, msg.Addr, err = s.conn.ReadMsgUDP(msg.Buffers[0], msg.OOB)
-		if err != nil {
-			return 0, err
-		}
-		numMsgs = 1
+		(*msgs)[i].Buffers[0] = rem[:end]
+		(*msgs)[i].OOB = (*msgs)[i].OOB[:cap((*msgs)[i].OOB)]
+		rem = rem[end:]
+	}
+	numMsgs, err := s.pc.ReadBatch((*msgs)[:usedMsgs], 0)
+	if err != nil {
+		return 0, err
 	}
 	return fillReceivedPackets((*msgs)[:numMsgs], maxDatagramSize, packets, s.rxOffload, getGSOSize)
 }
@@ -438,12 +440,16 @@ func (s *StdNetBind) Send(bufs [][]byte, endpoint Endpoint, offset int) error {
 }
 
 func (s *StdNetBind) SendTo(flow int, bufs [][]byte, endpoint Endpoint, offset int) error {
+	dst := endpoint.DstIP()
+	if runtime.GOOS != "linux" {
+		dst = dst.Unmap()
+	}
 	// TODO: Investigate s.mu impact on performance, consider alternatives.
 	s.mu.Lock()
 	blackhole := s.blackhole4
 	socks := s.v4
 	is6 := false
-	if endpoint.DstIP().Is6() {
+	if dst.Is6() {
 		blackhole = s.blackhole6
 		socks = s.v6
 		is6 = true
@@ -458,6 +464,19 @@ func (s *StdNetBind) SendTo(flow int, bufs [][]byte, endpoint Endpoint, offset i
 	}
 	sock := socks[uint(flow)%uint(len(socks))]
 	conn := sock.conn
+	if runtime.GOOS != "linux" {
+		ep := endpoint.(*StdNetEndpoint)
+		addr := netip.AddrPortFrom(dst, ep.Port())
+		oob := make([]byte, 0, controlSize)
+		setSrcControl(&oob, ep)
+		for _, buf := range bufs {
+			if _, _, err := conn.WriteMsgUDPAddrPort(buf[offset:], oob, addr); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
 	br := sock.pc
 	offload := sock.txOffload.Load()
 
@@ -483,7 +502,7 @@ func (s *StdNetBind) SendTo(flow int, bufs [][]byte, endpoint Endpoint, offset i
 retry:
 	if offload {
 		n := coalesceMessages(ua, endpoint.(*StdNetEndpoint), bufs, offset, *msgs, setGSOSize)
-		err = s.send(conn, br, (*msgs)[:n])
+		err = sendBatch(br, (*msgs)[:n])
 		if err != nil && offload && errShouldDisableUDPGSO(err) {
 			offload = false
 			sock.txOffload.Store(false)
@@ -501,7 +520,7 @@ retry:
 			(*msgs)[i].Buffers[0] = bufs[i][offset:]
 			setSrcControl(&(*msgs)[i].OOB, endpoint.(*StdNetEndpoint))
 		}
-		err = s.send(conn, br, (*msgs)[:len(bufs)])
+		err = sendBatch(br, (*msgs)[:len(bufs)])
 	}
 	if retried {
 		return ErrUDPGSODisabled{onLaddr: conn.LocalAddr().String(), RetryErr: err}
@@ -509,27 +528,18 @@ retry:
 	return err
 }
 
-func (s *StdNetBind) send(conn *net.UDPConn, pc batchWriter, msgs []ipv6.Message) error {
+func sendBatch(pc batchWriter, msgs []ipv6.Message) error {
 	var (
 		n     int
 		err   error
 		start int
 	)
-	if runtime.GOOS == "linux" {
-		for {
-			n, err = pc.WriteBatch(msgs[start:], 0)
-			if err != nil || n == len(msgs[start:]) {
-				break
-			}
-			start += n
+	for {
+		n, err = pc.WriteBatch(msgs[start:], 0)
+		if err != nil || n == len(msgs[start:]) {
+			break
 		}
-	} else {
-		for _, msg := range msgs {
-			_, _, err = conn.WriteMsgUDP(msg.Buffers[0], msg.OOB, msg.Addr.(*net.UDPAddr))
-			if err != nil {
-				break
-			}
-		}
+		start += n
 	}
 	return err
 }

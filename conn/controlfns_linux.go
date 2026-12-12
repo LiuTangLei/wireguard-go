@@ -89,6 +89,10 @@ func init() {
 
 		// Attempt to enable UDP_GRO
 		func(network, address string, c syscall.RawConn) error {
+			// Android uses the single-packet reader and has no GRO control parser.
+			if runtime.GOOS == "android" {
+				return nil
+			}
 			// Kernels below 5.12 are missing 98184612aca0 ("net:
 			// udp: Add support for getsockopt(..., ..., UDP_GRO,
 			// ..., ...);"), which means we can't read this back
